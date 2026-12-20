@@ -67,7 +67,7 @@ Options sit under `options`, keyed by the plugin's install name. Project setting
 | `toolOutput` | `full`, `quiet`, `rows` | `full` |
 | `runningDot` | `ring` (a still `◌`), `blink` (`●` on and off every half second) | `ring` |
 | `unreadPrompts` | `true` (a prompt stays grey and blinks until the model starts on it), `false` | `false` |
-| `messageNav` | `true` (in fullscreen, `▲` and `▼` at the right end of the band above the prompt scroll to the message before or after the one at the top of the screen, yours or Claude's), `false` | `false` |
+| `messageNav` | `true` (in fullscreen, `▲` and `▼` at the right end of the band above the prompt step through your prompts and Claude's last reply after each, passing over what Claude writes while it works), `false` | `false` |
 | `copyButtons` | `true`, `false` | `true` |
 | `copyButtonStyle` | `dim`, `inline`, `hover` | `dim` |
 | `textCopyButtons` | `true`, `false` | `true` |

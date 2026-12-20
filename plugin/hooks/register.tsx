@@ -11,7 +11,7 @@ import { artColors, clipboardCommand, drawsImages, imageCommand } from './clipbo
 import { FIGURE_HINT } from './figure'
 import { drawDiagrams } from './mermaid'
 import type { Nav, NavWay } from './nav'
-import { navConfirmed, navPress, navRefused, newNav, noteSeen, spotsOf, textKey, toolKey } from './nav'
+import { addLine, lineOf, loadLines, navConfirmed, navPress, navRefused, newNav, noteSeen, resetNav, transcriptOf } from './nav'
 import type { CallWatch, CopyButton, DrawPaste, Drawn, Fold, Hues, Script, TerminalEnv } from './render'
 import { MARK, SCRIPT_SHOW, SCRIPT_TOOL, bashEdits, chipLabel, drawScript, dropRunning, scriptChip, lineCount, drawMath, drawsHyperlinks, editNotes, fileRoot, hasShellOutput, instanceKey, isPlan, isReadOnlyCall, leftToEngine, markerRoom, mirrored, noteTip, pasteLang, pathsToProbe, planBlock, drawsOwnFill, planRoom, toolPathsToProbe, remember, rememberCall, renderBashEdits, renderBlocks, renderDiffCard, renderDiffOutput, diffOutput, resultText, renderExpandedCall, renderFailure, renderPlan, renderPlanHead, renderReply, renderShellResult, renderToolGroup, renderToolText, renderToolRow, renderTurnDuration, swapTurnLine, renderUserPrompt, promptSource, replyRoom, replyStyleFor, scriptLines, takesClickableMarks, takesEditorLinks, takesHttpLinks, takesMonoText, watchCalls, withoutBashEdits } from './render'
 import type { SetupStep } from './help'
@@ -995,32 +995,56 @@ const ownPrompt = (props: RenderPropsOf['UserMessage']): boolean => {
   return kind === 'composer' || kind === 'bridge' || ((kind === 'unclassified' || kind === 'sdk') && !props.from && !props.task)
 }
 
-const NAV_READ_MS = 100
+type NavFile = { id?: string; path?: string; isReading: boolean }
 
-const readSession = ($: EngineInterface, nav: Nav, read: { busy: boolean }) => {
-  if (read.busy) return
-  read.busy = true
-  $.clock.after(NAV_READ_MS, () => void $.session.messages().then(entries => void (nav.spots = spotsOf(entries)), () => undefined).finally(() => (read.busy = false)))
+const configDir = async ($: EngineInterface) =>
+  (await $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined)) ?? `${(await $.env.get('HOME').catch(() => undefined)) ?? (await $.env.get('USERPROFILE').catch(() => undefined))}/.claude`
+
+const transcriptIn = async ($: EngineInterface, projects: string, names: readonly string[], id: string): Promise<string | undefined> => {
+  for (const name of names) if (await $.fs.exists(`${projects}/${name}/${id}.jsonl`).catch(() => false)) return `${projects}/${name}/${id}.jsonl`
+  return undefined
 }
 
-const scrollNav = ($: EngineInterface, nav: Nav, read: { busy: boolean }, way: NavWay) => {
+const transcriptPath = async ($: EngineInterface, id: string): Promise<string | undefined> => {
+  const projects = `${await configDir($)}/projects`
+  const named = [await $.session.root(), await $.session.cwd()].map(dir => dir.replace(/[^a-zA-Z0-9]/g, '-'))
+  return (await transcriptIn($, projects, named, id)) ?? transcriptIn($, projects, (await $.fs.list(projects).catch(() => [])).flatMap(entry => (entry.kind === 'dir' ? [entry.name] : [])), id)
+}
+
+const loadNav = async ($: EngineInterface, nav: Nav, file: NavFile, isAgain: boolean) => {
+  const id = await $.session.id()
+  if (id === file.id && !isAgain) return
+  if (id !== file.id) resetNav(nav)
+  if (id !== file.id || file.path === undefined) file.path = await transcriptPath($, id)
+  file.id = id
+  const text = file.path === undefined ? undefined : await $.fs.read(file.path).catch(() => undefined)
+  if (text !== undefined) loadLines(nav, transcriptOf(text))
+}
+
+const readNav = async ($: EngineInterface, nav: Nav, file: NavFile, isAgain: boolean) => {
+  if (file.isReading) return
+  file.isReading = true
+  await loadNav($, nav, file, isAgain).catch(() => undefined)
+  file.isReading = false
+}
+
+const scrollNav = ($: EngineInterface, nav: Nav, way: NavWay) => {
   const step = navPress(nav, way)
-  if (!step) return readSession($, nav, read)
-  const mark = nav.presses
-  void $.ui.scroll('to' in step ? { to: { requestId: step.to }, block: 'start' } : { to: { requestId: step.reveal }, block: step.block }).then(
-    moved => (moved.deny ? navRefused(nav, mark) : navConfirmed(nav, mark)),
-    () => navRefused(nav, mark),
+  if (!step) return
+  void $.ui.scroll({ to: { requestId: step.to }, block: 'start' }).then(
+    moved => (moved.deny === undefined ? navConfirmed(nav, step.mark) : navRefused(nav, step.mark, moved.deny.startsWith('nothing drawn'))),
+    () => navRefused(nav, step.mark, false),
   )
 }
 
-const navBand = ($: EngineInterface, e: RenderInput<'AbovePrompt', 'terminal'>, nav: Nav, read: { busy: boolean }, below: RenderElement): RenderElement => {
+const navBand = ($: EngineInterface, e: RenderInput<'AbovePrompt', 'terminal'>, nav: Nav, below: RenderElement): RenderElement => {
   const { Box, Button } = $.ui.resolve(e)
   return (
     <Box flexDirection="column">
       {below.type === 'engine' ? null : below}
       <Box justifyContent="flex-end" columnGap={1}>
-        <Button key="nav-up" label="▲" hotkey="k" onPress={() => scrollNav($, nav, read, 'up')} />
-        <Button key="nav-down" label="▼" hotkey="j" onPress={() => scrollNav($, nav, read, 'down')} />
+        <Button key="nav-up" label="▲" hotkey="k" onPress={() => scrollNav($, nav, 'up')} />
+        <Button key="nav-down" label="▼" hotkey="j" onPress={() => scrollNav($, nav, 'down')} />
       </Box>
     </Box>
   )
@@ -1064,14 +1088,24 @@ export const register: Register = (on, options) => {
   }
   if (style.messageNav && (!style.surfaces || style.surfaces.includes('terminal'))) {
     const nav = newNav()
-    const read = { busy: false }
-    on('ui.render', { component: ['UserMessage', 'AssistantMessage', 'ToolUse', 'ToolGroup', 'ToolResult'], surface: 'terminal' }, async ($, e, next) => {
-      const key = e.component === 'UserMessage' || e.component === 'AssistantMessage' ? textKey(e.props.text) : toolKey(e.component === 'ToolGroup' ? (e.props.calls[0]?.tool_use_id ?? e.requestId) : e.props.tool_use_id)
-      if (noteSeen(nav, e.requestId, key, e.props.onScreen, e.component === 'AssistantMessage' || (e.component === 'UserMessage' && ownPrompt(e.props)))) readSession($, nav, read)
+    const file: NavFile = { isReading: false }
+    on('session.append', { door: ['prompt', 'command', 'response', 'tool-result', 'delivery'] }, async ($, e, next) => {
+      const kept = await next(e)
+      if (kept.uuid === undefined || e.agentId !== undefined) return kept
+      const line = lineOf(kept.uuid, kept.message.type, kept.message.content, kept.message.isMeta !== true && (e.origin.kind === 'composer' || e.origin.kind === 'bridge'))
+      addLine(nav, line)
+      if (line.kind === 'prompt') void readNav($, nav, file, true)
+      return kept
+    })
+    on('ui.render', { component: ['UserMessage', 'AssistantMessage', 'ToolUse', 'ToolGroup', 'ToolResult'], surface: 'terminal' }, async (_$, e, next) => {
+      noteSeen(nav, e.component === 'ToolGroup' ? (e.props.calls[0]?.tool_use_id ?? e.requestId) : e.component === 'ToolUse' || e.component === 'ToolResult' ? e.props.tool_use_id : e.requestId, e.props.onScreen)
       return next(e)
     })
-    on('ui.render', { component: 'AbovePrompt', surface: 'terminal' }, async ($, e, next) =>
-      e.props.hasSurvey || e.viewport?.isFullscreen !== true || e.props.view.agentId !== undefined ? next(e) : navBand($, e, nav, read, await next(e)))
+    on('ui.render', { component: 'AbovePrompt', surface: 'terminal' }, async ($, e, next) => {
+      if (e.props.hasSurvey || e.viewport?.isFullscreen !== true || e.props.view.agentId !== undefined) return next(e)
+      void readNav($, nav, file, false)
+      return navBand($, e, nav, await next(e))
+    })
   }
   if (style.planStyle !== 'off') on('ui.render', { component: 'ToolResult', ...here }, async ($, e, next) => (await planRow($, e, style, { probes, latex, pathChecks, surfaced: forSurface })) ?? next(e))
   let firstEdit: string | undefined
