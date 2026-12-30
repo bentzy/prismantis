@@ -288,3 +288,23 @@ test('messageNav leaves out the engine\'s empty band beneath its row', { options
   expect(await ui.find({ key: 'nav-up' })).toBeDefined()
   await ui.unmount()
 })
+
+test('after /clear messageNav reads the transcript of the session that follows', { options: { messageNav: true } }, async ($, on) => {
+  engine(on)
+  mock.env(on, { CLAUDE_CONFIG_DIR: '/cfg' })
+  let id = 'old'
+  on('session.id', () => ({ value: id }))
+  on('session.root', () => ({ value: '/work' }))
+  on('session.cwd', () => ({ value: '/work' }))
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+  on('fs.exists', () => ({ value: true }))
+  const reads: string[] = []
+  on('fs.read', (_$, e) => (reads.push(e.path), { value: transcript(SESSION) }))
+  const draw = async () => (await $.ui.mount({ plugin: 'prismantis', surface: 'terminal', component: 'AbovePrompt', props: band, viewport: fullscreen })).unmount()
+  await draw()
+  await draw()
+  await $.session.end({ reason: 'clear', sessionId: 'old', resume: { id: 'old' } })
+  id = 'new'
+  await draw()
+  expect(reads).toEqual(['/cfg/projects/-work/old.jsonl', '/cfg/projects/-work/new.jsonl'])
+})

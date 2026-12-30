@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm install -g @anthropic-ai/claude-code@${{ matrix.claude }}
@@ -41,10 +41,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - run: npm install -g @anthropic-ai/claude-code@2.1.325
+      - run: npm install -g @anthropic-ai/claude-code@2.1.333
       - name: Lay the mod API types from the Claude Code binary
         run: node scripts/lay-types.mjs
       - run: npx --yes -p typescript@5.9.3 tsc -p .
@@ -55,7 +55,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -67,8 +67,8 @@ jobs:
       - name: Codex marketplace pins the same release
         run: test "$(jq -r '.plugins[0].source | .ref // (.url | capture("/download/(?<tag>v[^/]+)/").tag)' .claude-plugin/marketplace.json)" = "$(jq -r '.plugins[0].source.ref' .agents/plugins/marketplace.json)"
       - name: Codex files match their Claude Code source on a release
-        run: git ls-remote --exit-code --tags origin "refs/tags/v$(jq -r .version plugin/.claude-plugin/plugin.json)" >/dev/null || { npm --prefix scripts run build:codex && test -z "$(git status --porcelain codex opencode antigravity .codex-plugin .agents)"; }
-      - name: The four surfaces agree
+        run: git ls-remote --exit-code --tags origin "refs/tags/v$(jq -r .version plugin/.claude-plugin/plugin.json)" >/dev/null || { npm --prefix scripts run build:codex && test -z "$(git status --porcelain codex opencode antigravity orca .agents)"; }
+      - name: The four surfaces and the Orca themes agree
         run: npm --prefix scripts run compat:check
       - name: Render snapshots match
         run: npm --prefix scripts run snapshot
@@ -81,6 +81,16 @@ jobs:
           size=$(cat plugin/hooks/vendor/*.js | wc -c)
           echo "vendor bytes: $size"
           test "$size" -lt 300000
+      - name: The Codex version moves only when its bundle changes
+        run: |
+          release() { jq --arg v "$1" '.version = $v' plugin/.claude-plugin/plugin.json > "$RUNNER_TEMP/plugin.json" && cp "$RUNNER_TEMP/plugin.json" plugin/.claude-plugin/plugin.json && npm --prefix scripts run build:codex; }
+          npm --prefix scripts run build:codex
+          cp -R codex "$RUNNER_TEMP/codex"
+          release 998.0.0
+          diff -r codex "$RUNNER_TEMP/codex"
+          echo >> codex/hint.md
+          release 999.0.0
+          test "$(jq -r .version codex/.codex-plugin/plugin.json)" = 999.0.0
 
   clipboard:
     timeout-minutes: 5
@@ -93,7 +103,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
@@ -164,7 +174,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm install -g @anthropic-ai/claude-code@latest

@@ -5,7 +5,7 @@ import type { Inline } from '../hooks/markdown'
 import { DIRECTION, inlineText } from '../hooks/markdown'
 import { rtlShowcaseText } from '../hooks/help'
 import { PRESETS } from '../hooks/presets'
-import { ROW_MARK, ROW_MARK_TEXT, TERMINALS, WALL, commentTail, flow, holdEngine, holdRow, holdVisual, terminalLine } from '../hooks/rtl'
+import { ROW_MARK, ROW_MARK_TEXT, TERMINALS, WALL, commentTail, flow, holdEngine, holdRow, holdVisual, labelHold, terminalLine } from '../hooks/rtl'
 import { claudeAt, linksHttp } from './claude-version'
 
 const measure = (s: string) => [...s].length
@@ -160,6 +160,21 @@ test('a Hebrew table is mirrored and right aligned, with the first column on the
   const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text)
   expect(texts.indexOf('טרס') < texts.indexOf('םחול')).toBe(true)
   expect((await ui.findAll({ type: 'Box' })).some(b => b.props.alignSelf === 'flex-end')).toBe(true)
+  await ui.unmount()
+})
+
+for (const rtl of ['warp', 'orca'] as const) {
+  test(`numbers and English in a Hebrew table line up under its headers on the right, with rtl ${rtl}`, { options: { rtl } }, async $ => {
+    const ui = await $.ui.mount(mount('| שירות גדול | כמות כוללת | מרכז |\n|---|---|:-:|\n| שער | 12 | 7 |\n| חיוב | api | 5 |'))
+    const cells = (await ui.findAll({ type: 'Box' })).filter(b => /^(12|api|7|5)$/.test(b.text ?? '')).map(b => [b.text, b.props.justifyContent])
+    expect(Object.fromEntries(cells)).toEqual({ 12: 'flex-end', api: 'flex-end', 7: 'center', 5: 'center' })
+    await ui.unmount()
+  })
+}
+
+test('numbers in a Hebrew table line up on the right in Terminal.app, where a row is one text', { options: { rtl: 'apple-terminal' } }, async $ => {
+  const ui = await $.ui.mount(mount('| שירות גדול | כמות כוללת |\n|---|---|\n| שער | 12 |'))
+  expect(await ui.find({ type: 'Text', text: /^│ +12 │ +\S+ │$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -332,6 +347,89 @@ test('auto in kitty puts words in visual order and leaves each word for kitty to
   expect(await ui.find({ type: 'Text', text: /^עולם שלום$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\(eu-west-ו us-east\) אזורים בשני פרוסים$/ })).toBeDefined()
   expect((await ui.findAll({ type: 'Box' })).some(b => b.props.alignItems === 'flex-end')).toBe(true)
+  await ui.unmount()
+})
+
+const ORCA = { TERM_PROGRAM: 'Orca', TERM_PROGRAM_VERSION: '1.4.320', TERM: 'xterm-256color' }
+const ORCA_JOINS = /[\u0590-\u08FF](?:[^A-Za-z\u0080-\u009F\u00A1-\u058F\u0900-\uFFFF\u034F]*[\u0590-\u08FF])+/g
+const orcaDraws = (row: string) => row.replace(ORCA_JOINS, run => inlineText(terminalLine([{ kind: 'text', text: run }]))).replace(/\u034F/g, '')
+
+test('Orca, which turns a run of Hebrew around across its spaces, shows every line in reading order', async () => {
+  for (const text of ['שלום עולם', 'שלום חברים, כמו kubectl, מספרים וגם', 'פרוסים בשני אזורים (us-east ו-eu-west)', 'שרתים ו-100% פעילים', 'גרסה 2.14.0 עלתה ב-14:20 היום', 'مرحبا بكم في 2024', 'كلمة، بيت', '﴿كلمة﴾ بيت']) {
+    const line = inlineText(flow([{ kind: 'text', text }], 100, measure, 'pinned')!.lines[0]!)
+    expect(orcaDraws(line)).toBe(visual(text)!)
+  }
+  expect(orcaDraws('עולם שלום')).not.toBe(visual('שלום עולם'))
+  expect(inlineText(flow([{ kind: 'text', text: 'كلمة، بيت' }], 100, measure, 'pinned')!.lines[0]!)).toContain('،\u034F')
+})
+
+test('an Arabic decimal keeps its digits in order on every terminal that gets reordered text', async () => {
+  for (const sign of ['٫', '٬']) {
+    const nodes: Inline[] = [{ kind: 'text', text: `وزن ١٢${sign}٥ كيلو` }]
+    const line = (shape: 'visual' | 'words' | 'inverse' | 'pinned') => inlineText(flow(nodes, 100, measure, shape)!.lines[0]!).replace(/\u034F/g, '')
+    for (const shape of ['visual', 'words', 'inverse', 'pinned'] as const) expect(line(shape)).toContain(`١٢${sign}٥`)
+    expect(inlineText(flow(nodes, 100, measure, 'pinned')!.lines[0]!)).toContain([...`١٢${sign}٥`].map(ch => `${ch}\u034F`).join(''))
+  }
+})
+
+test('Orca, which breaks a word where its color changes, gets the parts of a two-color figure word in screen order', async () => {
+  const row = [...'הבשרת']
+  const drawn = labelHold('pinned')!(row, ['a', 'a', 'b', 'b', 'b'])
+  expect(drawn.cells.join('')).toBe('שרת\u034Fהב\u034F')
+  expect(drawn.from).toEqual([2, 3, 4, 4, 0, 1, 1])
+})
+
+test('Orca shows a Hebrew diagram or figure label in reading order and leaves art without Hebrew alone', async () => {
+  const row = [...'│ בקשה חדשה │ האם יש cache? │']
+  const drawn = labelHold('pinned')!(row)
+  expect(orcaDraws(drawn.cells.join(''))).toBe(holdVisual(row).cells.join(''))
+  expect(drawn.cells.map((ch, i) => ch === '\u034F' || ch === row[drawn.from[i]!]).every(Boolean)).toBe(true)
+  expect(labelHold('pinned')!([...'│ plain │']).cells.join('')).toBe('│ plain │')
+})
+
+test('auto in Orca lays Hebrew out from the right, also when Orca was started from kitty', async ($, on) => {
+  mock.env(on, { ...ORCA, KITTY_WINDOW_ID: '1' })
+  on('session.start', () => ({ cwd: '/tmp' }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(mount('שלום עולם\n\n```bash\nls # רשימת קבצים\n```\n\n```mermaid\nflowchart LR\n  A[בקשה חדשה] --> B[תשובה]\n```'))
+  const drawn = (await ui.findAll({ type: 'Text' })).map(t => orcaDraws(t.text))
+  for (const text of ['שלום עולם', 'רשימת קבצים', 'בקשה חדשה']) expect(drawn.some(t => t.includes(visual(text)!))).toBe(true)
+  expect((await ui.findAll({ type: 'Box' })).some(b => b.props.alignItems === 'flex-end')).toBe(true)
+  await ui.unmount()
+})
+
+for (const [tmux, right] of [['/tmp/orca-claude-agent-teams/team-1,0,1', true], ['/tmp/tmux-501/default,0,1', false]] as const) {
+  test(`auto ${right ? 'knows Orca behind its Agent Teams panes' : 'leaves a real tmux alone'}`, async ($, on) => {
+    mock.env(on, { TERM: 'screen-256color', TMUX: tmux })
+    on('session.start', () => ({ cwd: '/tmp' }))
+    await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+    const ui = await $.ui.mount(mount('שלום עולם'))
+    expect((await ui.findAll({ type: 'Box' })).some(b => b.props.alignItems === 'flex-end')).toBe(right)
+    await ui.unmount()
+  })
+}
+
+test('Alacritty started from Orca is still Alacritty', async ($, on) => {
+  mock.env(on, { ...ORCA, TERM: 'alacritty' })
+  on('session.start', () => ({ cwd: '/tmp' }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(mount('שלום עולם'))
+  expect(await ui.find({ type: 'Text', text: /^םלוע םולש$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('kitty started from Orca is still kitty', async ($, on) => {
+  mock.env(on, { ...ORCA, TERM: 'xterm-kitty', KITTY_WINDOW_ID: '1' })
+  on('session.start', () => ({ cwd: '/tmp' }))
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount(mount('שלום עולם'))
+  expect(await ui.find({ type: 'Text', text: /^עולם שלום$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('rtl orca turns on its handling where the terminal is not named, as over SSH', { options: { rtl: 'orca' } }, async $ => {
+  const ui = await $.ui.mount(mount('שלום עולם'))
+  expect((await ui.findAll({ type: 'Text' })).some(t => orcaDraws(t.text) === visual('שלום עולם'))).toBe(true)
   await ui.unmount()
 })
 
@@ -565,6 +663,20 @@ test('Windows Terminal keeps its own LRM before inline code that opens with a sy
 
 test('Windows Terminal keeps a vowel point that follows a direction mark', async () => {
   expect(engine([{ kind: 'text', text: 'מילה ' }, { kind: 'code', text: 'ק\u200F\u05B8' }, { kind: 'text', text: ' סוף' }])).toContain('ק\u05B8')
+})
+
+test('iTerm drops the direction marks a reply carries, so none shows as a tag', async () => {
+  const line = inlineText(flow([{ kind: 'text', text: 'תו לפני קוד: \u200F' }, { kind: 'code', text: 'dpmpp_2m' }, { kind: 'text', text: ' סוף.' }], 100, measure, TERMINALS.iterm)!.lines[0]!)
+  expect(line).not.toMatch(DIRECTION)
+  expect(line).toContain('dpmpp_2m')
+})
+
+test('iTerm drops an RLM at the start of a bold list item that opens in English', { options: { rtl: 'iterm' } }, async $ => {
+  const ui = await $.ui.mount(mount('- **\u200Fcentra-stream-factory** 🔴 שלושה sinks נכשלים'))
+  const texts = (await ui.findAll({ type: 'Text' })).map(t => t.text).join('')
+  expect(texts).toContain('centra-stream-factory')
+  expect(texts).not.toMatch(DIRECTION)
+  await ui.unmount()
 })
 
 test('a terminal that lays out bidi itself keeps the direction marks a reply carries', { options: { rtl: 'gnome' } }, async $ => {
@@ -804,6 +916,28 @@ test('iTerm keeps inline code and a path in written order inside a mostly Hebrew
 test('iTerm draws a mostly Hebrew cell of a held table in the order the terminal flips back', { options: { rtl: 'iterm', tableStyle: 'box' } }, async $ => {
   const ui = await $.ui.mount(mount('| night | result | deploy |\n|---|---|---|\n| ok | ✗ אחרי 14m | 86m |'))
   expect(await ui.find({ type: 'Text', text: /^14m אחרי ✗$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('iTerm draws a held table cell that opens in Hebrew right to left, however much English follows, and one that opens in English by its words', { options: { rtl: 'iterm', tableStyle: 'box' } }, async $ => {
+  const ui = await $.ui.mount(mount('| night | result | deploy |\n|---|---|---|\n| ok | בדיקת unit tests on the main branch | 86m |\n| ok | run unit tests שוב | 51m |'))
+  expect(await ui.find({ type: 'Text', text: /^unit tests on the main branch בדיקת$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^run unit tests שוב$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('iTerm keeps every wrapped line of a held cell that opens in Hebrew on the right, an all-English line too', { options: { rtl: 'iterm', tableStyle: 'box' } }, async $ => {
+  const ui = await $.ui.mount(mount('| night | result |\n|---|---|\n| ok | בדיקת unit tests on the main branch and the release branch for every nightly build |\n| ok | fine |', 40))
+  const sides = (await ui.findAll({ type: 'Box' })).filter(b => /branch|nightly/.test(b.text) && b.props.justifyContent !== undefined && !b.text.includes('│')).map(b => b.props.justifyContent)
+  expect(sides).toEqual(['flex-end', 'flex-end', 'flex-end'])
+  await ui.unmount()
+})
+
+test('iTerm keeps a footnote mark clickable on an all-English line of a held cell that opens in Hebrew', { options: { rtl: 'iterm', tableStyle: 'box' } }, async ($, on) => {
+  claudeAt(on, '2.1.295')
+  if (!(await linksHttp($.ui.mount(mount('Fast[^a].\n\n[^a]: Measured twice.'))))) return
+  const ui = await $.ui.mount(mount('| night | result |\n|---|---|\n| ok | בדיקת unit tests on the main branch and the release branch for every nightly[^1] build |\n| ok | fine |\n\n[^1]: one', 40))
+  expect((await ui.findAll({ type: 'Button', text: /^¹$/ })).length).toBe(1)
   await ui.unmount()
 })
 
